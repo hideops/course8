@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -32,6 +33,7 @@ func send(url, action string, q request) (response, error) {
 	}
 	return out, e
 }
+
 func runClient() {
 	in := bufio.NewScanner(os.Stdin)
 	read := func(prompt string) string {
@@ -43,8 +45,10 @@ func runClient() {
 	}
 	url := "http://127.0.0.1:8080"
 	token := ""
+	var pending sync.WaitGroup
+	defer pending.Wait()
 	for {
-		fmt.Println("\n1. Регистрация\n2. Авторизация\n3. Список файлов\n4. Загрузить файл\n5. Скачать файл\n6. Удалить файл\n0. Выход")
+		fmt.Println("\n1. Регистрация\n2. Авторизация\n3. Список файлов\n4. Загрузить файл\n5. Скачать файл\n6. Удалить файл\n7. Дождаться фоновых операций\n0. Выход")
 		choice := read("> ")
 		if choice == "0" || choice == "" {
 			return
@@ -60,6 +64,10 @@ func runClient() {
 			if choice == "2" {
 				action = "login"
 			}
+		case "7":
+			pending.Wait()
+			fmt.Println("Все фоновые операции завершены")
+			continue
 		case "3":
 			action = "list"
 		case "4":
@@ -69,7 +77,7 @@ func runClient() {
 		case "5":
 			action = "download"
 			q.Name = read("Имя на сервере: ")
-			destination = read("Куда сохранить: ПРОВЕРИТЬ!!!!!!!!!!!!!!!!!")
+			destination = read("Куда сохранить: ")
 		case "6":
 			action = "delete"
 			q.Name = read("Имя файла: ")
@@ -83,7 +91,7 @@ func runClient() {
 		}
 		if choice == "4" || choice == "5" {
 			algorithm = read("1 — Camellia, 2 — Twofish: ")
-			key = read("Ключ HEX (32, 48 или 64): ")
+			key = read("Ключ HEX (32, 48 или 64 символа): ")
 		}
 		type result struct {
 			r response
@@ -131,24 +139,61 @@ func runClient() {
 			}
 			done <- result{out, e}
 		}()
-		fmt.Println("Выполняется запрос")
-		res := <-done
-		if res.e != nil {
-			fmt.Println("Ошибка:", res.e)
-			continue
+		finish := func() {
+			res := <-done
+			if res.e != nil {
+				fmt.Println("Ошибка:", res.e)
+				return
+			}
+
+			if action == "list" {
+				fmt.Println("Список файлов:")
+				if len(res.r.Files) == 0 {
+					fmt.Println("Нет файлов")
+				}
+				for _, f := range res.r.Files {
+					fmt.Printf("%s — %d байт\n", f.Path, f.Size)
+				}
+			} else {
+				name := "Camellia"
+				if algorithm == "2" || algorithm == "twofish" {
+					name = "Twofish"
+				}
+				switch action {
+				case "register":
+					fmt.Println("Регистрация пользователя:", q.Login, "— успешно")
+				case "login":
+					fmt.Println("Авторизация пользователя:", q.Login, "— успешно")
+				case "upload":
+					fmt.Println("Алгоритм:", name)
+					fmt.Println("Шифрование файла: успешно")
+					fmt.Println("Загрузка файла:", q.Name, "— успешно")
+				case "download":
+					fmt.Println("Алгоритм:", name)
+					fmt.Println("Скачивание файла:", q.Name, "— успешно")
+					fmt.Println("Дешифрование файла: успешно")
+					fmt.Println("Файл сохранён:", destination)
+				case "delete":
+					fmt.Println("Удаление файла:", q.Name, "— успешно")
+				}
+			}
 		}
 		if action == "login" {
-			token = res.r.Token
-		}
-		if action == "list" {
-			if len(res.r.Files) == 0 {
-				fmt.Println("Нет файлов")
+			res := <-done
+			if res.e != nil {
+				fmt.Println("Ошибка:", res.e)
+			} else {
+				token = res.r.Token
+				fmt.Println("Авторизация пользователя:", q.Login, "— успешно")
 			}
-			for _, f := range res.r.Files {
-				fmt.Printf("%s — %d байт\n", f.Path, f.Size)
-			}
-		} else {
-			fmt.Println("Успешно")
+			continue
 		}
+		if action == "register" {
+			finish()
+			continue
+		}
+		fmt.Println("Запрос запущен в фоне:", action)
+		pending.Add(1)
+		go func() { defer pending.Done(); finish() }()
 	}
 }

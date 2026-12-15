@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"net/http/httptest"
+	"sync"
 	"testing"
 )
 
@@ -23,6 +24,7 @@ func TestCamellia(t *testing.T) {
 		}
 	}
 }
+
 func TestProject(t *testing.T) {
 	s, e := newServer(t.TempDir())
 	if e != nil {
@@ -52,9 +54,11 @@ func TestProject(t *testing.T) {
 			t.Fatal(e)
 		}
 		call("upload", q)
-		if len(call("list", q).Files) != 1 {
+		files := call("list", q).Files
+		if len(files) != 1 || files[0].Path != "/files/616c696365/"+q.Name || files[0].Size != int64(len(q.Data)) {
 			t.Fatal("list")
 		}
+		q.Name = files[0].Path
 		b, e := decryptFile(a, call("download", q).Data)
 		if e != nil || !bytes.Equal(b, p) {
 			t.Fatal("download")
@@ -63,5 +67,34 @@ func TestProject(t *testing.T) {
 	}
 	if _, e := send(srv.URL, "list", request{}); e == nil {
 		t.Fatal("unauthorized")
+	}
+}
+
+func TestParallelPaths(t *testing.T) {
+	s, e := newServer(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.Tokens["a"] = "alice"
+	s.Tokens["b"] = "bob"
+	var wg sync.WaitGroup
+	for _, token := range []string{"a", "b"} {
+		wg.Add(1)
+		go func(token string) {
+			defer wg.Done()
+			if _, e := s.handle("upload", request{Token: token, Name: "test.txt", Data: []byte(token)}); e != nil {
+				t.Error(e)
+			}
+		}(token)
+	}
+	wg.Wait()
+	for _, action := range []string{"download", "delete"} {
+		if _, e := s.handle(action, request{Token: "b", Name: "/files/616c696365/test.txt"}); e == nil {
+			t.Fatal("foreign path accepted")
+		}
+	}
+	r, e := s.handle("download", request{Token: "a", Name: "/files/616c696365/test.txt"})
+	if e != nil || string(r.Data) != "a" {
+		t.Fatal("own file")
 	}
 }

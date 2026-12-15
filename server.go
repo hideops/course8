@@ -16,24 +16,29 @@ import (
 )
 
 type account struct{ Salt, Hash string }
+
 type request struct {
 	Login, Password, Token, Name string
 	Data                         []byte
 }
+
 type fileInfo struct {
 	Path string
 	Size int64
 }
+
 type response struct {
 	Error, Token string
 	Files        []fileInfo
 	Data         []byte
 }
+
 type server struct {
-	mu     sync.Mutex
-	Users  map[string]account
-	Tokens map[string]string
-	root   string
+	mu        sync.Mutex
+	fileLocks sync.Map
+	Users     map[string]account
+	Tokens    map[string]string
+	root      string
 }
 
 func randomHex(n int) (string, error) {
@@ -41,6 +46,7 @@ func randomHex(n int) (string, error) {
 	_, e := rand.Read(b)
 	return hex.EncodeToString(b), e
 }
+
 func passwordHash(password, salt string) string {
 	key := []byte(password)
 	m := hmac.New(sha256.New, key)
@@ -58,25 +64,28 @@ func passwordHash(password, salt string) string {
 	}
 	return hex.EncodeToString(out)
 }
+
 func validName(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00") && filepath.Base(s) == s
 }
+
 func (s *server) handle(action string, q request) (r response, e error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	switch action {
 	case "register":
 		if !validName(q.Login) || len(q.Password) < 8 {
 			return r, errors.New("логин и пароль от 8 символов")
 		}
-		if _, ok := s.Users[q.Login]; ok {
-			return r, errors.New("логин занят")
-		}
 		salt, e := randomHex(16)
 		if e != nil {
 			return r, e
 		}
-		s.Users[q.Login] = account{salt, passwordHash(q.Password, salt)}
+		hash := passwordHash(q.Password, salt)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.Users[q.Login]; ok {
+			return r, errors.New("логин занят")
+		}
+		s.Users[q.Login] = account{salt, hash}
 		b, e := json.Marshal(s.Users)
 		if e == nil {
 			e = os.WriteFile(filepath.Join(s.root, "users.tmp"), b, 0600)
@@ -89,21 +98,32 @@ func (s *server) handle(action string, q request) (r response, e error) {
 		}
 		return r, e
 	case "login":
+		s.mu.Lock()
 		u, ok := s.Users[q.Login]
+		s.mu.Unlock()
 		if !ok || !hmac.Equal([]byte(u.Hash), []byte(passwordHash(q.Password, u.Salt))) {
 			return r, errors.New("неверный логин или пароль")
 		}
 		r.Token, e = randomHex(32)
 		if e == nil {
+			s.mu.Lock()
 			s.Tokens[r.Token] = q.Login
+			s.mu.Unlock()
 		}
 		return r, e
 	}
+	s.mu.Lock()
 	login, ok := s.Tokens[q.Token]
+	s.mu.Unlock()
 	if !ok {
 		return r, errors.New("нужна авторизация")
 	}
+	prefix := "/files/" + hex.EncodeToString([]byte(login)) + "/"
 	dir := filepath.Join(s.root, "files", hex.EncodeToString([]byte(login)))
+	lock, _ := s.fileLocks.LoadOrStore(login, &sync.Mutex{})
+	m := lock.(*sync.Mutex)
+	m.Lock()
+	defer m.Unlock()
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return r, e
 	}
@@ -120,9 +140,12 @@ func (s *server) handle(action string, q request) (r response, e error) {
 			if e != nil {
 				return r, e
 			}
-			r.Files = append(r.Files, fileInfo{"/" + f.Name(), info.Size()})
+			r.Files = append(r.Files, fileInfo{prefix + f.Name(), info.Size()})
 		}
 		return r, nil
+	}
+	if strings.HasPrefix(q.Name, prefix) {
+		q.Name = strings.TrimPrefix(q.Name, prefix)
 	}
 	if !validName(q.Name) {
 		return r, errors.New("недопустимое имя файла")
@@ -151,6 +174,7 @@ func (s *server) handle(action string, q request) (r response, e error) {
 	}
 	return r, errors.New("неизвестная операция")
 }
+
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	var q request
@@ -171,6 +195,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewEncoder(w).Encode(out)
 }
+
 func newServer(root string) (*server, error) {
 	s := &server{Users: map[string]account{}, Tokens: map[string]string{}, root: root}
 	if e := os.MkdirAll(root, 0700); e != nil {
@@ -184,6 +209,7 @@ func newServer(root string) (*server, error) {
 	}
 	return s, e
 }
+
 func runServer() error {
 	s, e := newServer("data")
 	if e != nil {
