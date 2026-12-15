@@ -131,7 +131,7 @@ func runClient() {
 			}
 			done <- result{out, e}
 		}()
-		fmt.Println("Выполняется запрос...")
+		fmt.Println("Выполняется запрос")
 		res := <-done
 		if res.e != nil {
 			fmt.Println("Ошибка:", res.e)
