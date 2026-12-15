@@ -18,6 +18,6 @@ func main() {
 	case "client":
 		runClient()
 	default:
-		fmt.Println("Укажите server или client")
+		fmt.Println("АААААААААААААААААААУкажите server или client")
 	}
 }
