@@ -69,7 +69,7 @@ func runClient() {
 		case "5":
 			action = "download"
 			q.Name = read("Имя на сервере: ")
-			destination = read("Куда сохранить: ")
+			destination = read("Куда сохранить: ПРОВЕРИТЬ!!!!!!!!!!!!!!!!!")
 		case "6":
 			action = "delete"
 			q.Name = read("Имя файла: ")
@@ -83,7 +83,7 @@ func runClient() {
 		}
 		if choice == "4" || choice == "5" {
 			algorithm = read("1 — Camellia, 2 — Twofish: ")
-			key = read("Ключ HEX (32, 48 или 64 символа): ")
+			key = read("Ключ HEX (32, 48 или 64): ")
 		}
 		type result struct {
 			r response
